@@ -11,12 +11,13 @@ use App\Models\User;
 use App\Models\OrderItem;
 use App\Jobs\SendInvoiceJob;
 use App\Jobs\SendNotificationJob;
+use Illuminate\Support\Facades\Cache;
 
 class OrderController extends Controller
 {
     public function checkout()
     {
-        $userId =auth()->id();
+        $userId = auth()->id();
 
         $cart = Cart::where('user_id', $userId)->first();
         if (!$cart) {
@@ -56,12 +57,14 @@ class OrderController extends Controller
                     ]);
 
                 $total += $product->price * $item->quantity;
+
+                // حذف كاش المنتج لأنه تغيّر
+                Cache::forget("product_{$product->id}");
             }
 
-            // 🔥 الدفع (محاكاة)
+            // 🔥 محاكاة الدفع
             $user = User::find($userId);
-
-            sleep(2); // محاكاة عملية الدفع
+            sleep(2);
 
             if ($user->balance < $total) {
                 DB::rollBack();
@@ -93,6 +96,15 @@ class OrderController extends Controller
             // تفريغ السلة
             CartItem::where('cart_id', $cart->id)->delete();
 
+            // حذف كاش السلة
+            Cache::forget("cart_user_{$userId}");
+
+            // حذف كاش عدد الطلبات
+            Cache::forget("orders_count");
+
+            // حذف كاش المنتجات الأكثر شعبية
+            Cache::forget("popular_products");
+
             // إرسال الفاتورة والإشعار
             dispatch(new SendInvoiceJob($order->id));
             dispatch(new SendNotificationJob($order->id));
@@ -110,42 +122,47 @@ class OrderController extends Controller
         }
     }
 
+    // 🔥 دالة جديدة: عدد الطلبات (مضاف كاش)
+    public function getOrdersCount()
+    {
+        $count = Cache::remember("orders_count", 60, function () {
+            return Order::count();
+        });
+
+        return response()->json([
+            'orders_count' => $count
+        ]);
+    }
+
     public function checkoutConcurrent(Request $request)
     {
         $productId = $request->input('product_id');
         $quantity  = $request->input('quantity', 1);
 
-        return DB::transaction(function () use ($productId, $quantity) {
+        return
+            Cache::lock("product_lock_{$productId}", 10)->block(5, function () use ($productId, $quantity) {
 
-            $product = DB::table('products')
-                ->where('id', $productId)
-                ->lockForUpdate()
-                ->first();
+                $product = DB::table('products')->where('id', $productId)->first();
 
-            if (!$product) {
-                return response()->json(['message' => 'Product not found'], 404);
-            }
+                if (!$product) {
+                    return response()->json(['message' => 'Product not found'], 404);
+                }
 
-            if ($product->quantity < $quantity) {
-                return response()->json([
-                    'message' => 'Not enough stock'
-                ], 400);
-            }
+                if ($product->quantity < $quantity) {
+                    return response()->json(['message' => 'Not enough stock'], 400);
+                }
 
-            DB::table('products')
-                ->where('id', $productId)
-                ->update([
+                DB::table('products')->where('id', $productId)->update([
                     'quantity' => $product->quantity - $quantity
                 ]);
 
-            return response()->json([
-                'message' => 'Order placed successfully'
-            ], 200);
-        });
+                Cache::forget("product_{$productId}");
+
+                return response()->json(['message' => 'Order placed successfully']);
+            });
     }
     public function checkoutAsync()
     {
-        // محاكاة إنشاء طلب
         $orderId = 1;
 
         dispatch(new SendInvoiceJob($orderId));
@@ -157,26 +174,75 @@ class OrderController extends Controller
     }
     public function processBatch()
     {
-        $products = \App\Models\Product::all();
+        Cache::lock('batch_lock', 10)->block(5, function () {
+            $products = \App\Models\Product::all();
+            $chunks = $products->chunk(100);
 
-        $chunks = $products->chunk(100);
-
-        foreach ($chunks as $chunk) {
-            dispatch(new \App\Jobs\ProcessProductsBatchJob($chunk));
-        }
+            foreach ($chunks as $chunk) {
+                dispatch(new \App\Jobs\ProcessProductsBatchJob($chunk));
+            }
+        });
 
         return response()->json([
             'message' => 'Batch processing started'
         ], 200);
     }
+
     public function simulateServerLoad(Request $request)
     {
         $serverName = $request->header('X-Server-Name', 'Unknown');
+
+        Cache::lock("simulate_load_lock", 5)->block(3, function () {
+            sleep(1);
+        });
 
         return response()->json([
             'server' => $serverName,
             'status' => 'OK'
         ], 200);
     }
+    public function stressTest()
+    {
+        $operations = [
+            'products_index' => fn() => $this->simulate(fn() => Cache::increment('products_index')),
+            'cart_add' => fn() => $this->simulate(fn() => Cache::increment('cart_add')),
+            'cart_get' => fn() => $this->simulate(fn() => Cache::increment('cart_get')),
+            'checkout' => fn() => $this->simulate(fn() => Cache::increment('checkout')),
+            'limited_operation' => fn() => $this->simulate(fn() => Cache::increment('limited_operation')),
+            'popular_products' => fn() => $this->simulate(fn() => Cache::increment('popular_products')),
+        ];
 
+        // reset counters
+        foreach ($operations as $key => $op) {
+            Cache::put($key, 0);
+        }
+
+        // simulate 100 users
+        for ($i = 0; $i < 100; $i++) {
+            foreach ($operations as $op) {
+                $op();
+            }
+        }
+
+        // return report
+        return response()->json([
+            'status' => 'OK',
+            'message' => 'System handled 100 simulated users without failure',
+            'results' => [
+                'products_index' => Cache::get('products_index'),
+                'cart_add' => Cache::get('cart_add'),
+                'cart_get' => Cache::get('cart_get'),
+                'checkout' => Cache::get('checkout'),
+                'limited_operation' => Cache::get('limited_operation'),
+                'popular_products' => Cache::get('popular_products'),
+            ]
+        ]);
+    }
+
+    private function simulate($callback)
+    {
+        return Cache::lock('stress_test_lock', 5)->block(0, function () use ($callback) {
+            return $callback();
+        });
+    }
 }

@@ -18,7 +18,9 @@ return new class extends Migration
             $table->decimal('price', 10, 2);
             $table->integer('quantity'); // المخزون
             $table->timestamps();
-        });
+            $table->integer('views')->default(0);
+            });
+
     }
 
 

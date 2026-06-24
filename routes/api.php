@@ -19,3 +19,10 @@ Route::post('/limited-operation', [ResourceController::class, 'limitedOperation'
 Route::post('/checkout-async', [OrderController::class, 'checkoutAsync']);
 Route::post('/process-batch', [OrderController::class, 'processBatch']);
 Route::get('/simulate-load', [OrderController::class, 'simulateServerLoad']);
+Route::get('/popular-products', [ProductController::class, 'getPopularProducts']);
+Route::post('/checkout-test', function () {
+    return response()->json(['status' => 'ok']);
+});
+Route::get('/orders/count', [OrderController::class, 'getOrdersCount']);
+Route::get('/products/{id}', [ProductController::class, 'show']);
+Route::get('/stress-test', [OrderController::class, 'stressTest']);

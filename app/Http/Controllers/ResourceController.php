@@ -4,24 +4,23 @@ namespace App\Http\Controllers;
 
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\RateLimiter;
-
+use Illuminate\Support\Facades\Cache;
 class ResourceController extends Controller
 {
     public function limitedOperation()
     {
-        $key = 'resource-limit'.request()->ip();
+        try {
+            return Cache::lock('limited_operation_lock', 10)->block(0, function () {
 
-        // السماح بـ 3 عمليات فقط بالدقيقة
-        if (RateLimiter::tooManyAttempts($key, 3)) {
+                usleep(5000000); // 5 seconds
+
+                return response()->json([
+                    'message' => 'Operation executed with distributed lock'
+                ], 200);
+            });
+        } catch (\Illuminate\Contracts\Cache\LockTimeoutException $e) {
             return response()->json([
-                'message' => 'Too many operations'
+                'message' => 'Too many parallel operations'
             ], 429);
         }
-
-        RateLimiter::hit($key, 60); // 60 ثانية
-
-        return response()->json([
-            'message' => 'Operation executed successfully'
-        ], 200);
-    }
-}
+    }}
